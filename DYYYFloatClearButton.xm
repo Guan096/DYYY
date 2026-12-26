@@ -163,11 +163,6 @@ static void forceResetAllUIElements(void) {
         }
     });
 }
-static void reapplyHidingToAllElements(HideUIButton *button) {
-    if (!button || !button.isElementsHidden)
-        return;
-    [button hideUIElements];
-}
 void initTargetClassNames(void) {
     NSMutableArray<NSString *> *list = [@[
         @"AWEHPTopBarCTAContainer", @"AWEHPDiscoverFeedEntranceView", @"AWELeftSideBarEntranceView", @"DUXBadge", @"AWEBaseElementView", @"AWEElementStackView", @"AWEPlayInteractionDescriptionLabel",

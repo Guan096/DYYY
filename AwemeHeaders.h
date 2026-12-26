@@ -1458,18 +1458,6 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 @property(copy, nonatomic) NSString *levelName;
 @end
 
-@interface AWEAwemePlayVideoViewController (SpeedControl)
-- (void)adjustPlaybackSpeed:(float)speed;
-@end
-
-@interface AWEDPlayerFeedPlayerViewController (SpeedControl)
-- (void)adjustPlaybackSpeed:(float)speed;
-@end
-
-@interface AWEDPlayerViewController_Merge (SpeedControl)
-- (void)adjustPlaybackSpeed:(float)speed;
-@end
-
 @interface AWELeftSideBarModel : NSObject
 @property(nonatomic, copy) NSArray *moduleModels;
 @property(nonatomic, retain) NSArray *bottomModuleModels;
@@ -1593,4 +1581,16 @@ typedef NS_ENUM(NSUInteger, DYEdgeMode) {
 - (void)displaySticker:(BOOL)arg0 showSession:(id)arg1;
 - (void)createImageAndJumpSearchVisionPage;
 - (void)jumpToSearchVisionPage:(id)arg0 imageFrameInWindow:(CGRect)arg1;
+@end
+@interface AWEIMMessageTabViewController : UIViewController
+@end
+@interface AWEIMMessageTabRootViewController : UIViewController
+@end
+@interface TIMXMessageMarkAsReadOperator : NSObject
+- (void)markConversationAsRead:(id)arg0 tillPullIndex:(id)arg1 tillBadgeCount:(id)arg2 tillThreadbadgeCountInfo:(id)arg3 tillMuteReadBadgeCountInfos:(id)arg4 sendToServer:(BOOL)arg5 context:(id)arg6 completion:(id)arg7;
+- (void)ecom_markConversationAsRead:(id)arg0 tillPullIndex:(id)arg1 tillBadgeCount:(id)arg2 convUnreadUnion:(id)arg3 sendToServer:(BOOL)arg4;
+- (void)p_markConversationsAsReadWithReadIndexChangedConversations:(id)arg0 readIndexChangedConversationModels:(id)arg1 sendToServerFlag:(BOOL)arg2;
+@end
+@interface TIMXMarkReadSendToServerManager : NSObject
+- (void)addTask:(id)arg0 withId:(id)arg1;
 @end

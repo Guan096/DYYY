@@ -220,6 +220,68 @@ static BOOL DYYYShouldHandleSpeedFeatures(void) {
     return fabsf(defaultSpeed - 1.0f) > FLT_EPSILON;
 }
 
+// 播放器倍速/全屏共用逻辑（原 AWEAwemePlayVideoViewController、
+// AWEDPlayerFeedPlayerViewController、AWEDPlayerViewController_Merge 三份拷贝合并）
+static void DYYYPlayerApplySpeedOnAutoPlay(id player) {
+    if (!DYYYShouldHandleSpeedFeatures()) return;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+      if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYUserAgreementAccepted"]) {
+          float defaultSpeed = [[NSUserDefaults standardUserDefaults] floatForKey:@"DYYYDefaultSpeed"];
+          if (defaultSpeed > 0 && defaultSpeed != 1) {
+              dispatch_async(dispatch_get_main_queue(), ^{
+                [player setVideoControllerPlaybackRate:defaultSpeed];
+              });
+          }
+      }
+      float speed = getCurrentSpeed();
+      if (speed != 1.0) {
+          dispatch_async(dispatch_get_main_queue(), ^{
+            [player setVideoControllerPlaybackRate:speed];
+          });
+      }
+    });
+}
+
+static void DYYYPlayerApplySpeedOnPrepare(id player) {
+    if (!DYYYShouldHandleSpeedFeatures()) return;
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYAutoRestoreSpeed"]) {
+        setCurrentSpeedIndex(0);
+    }
+    float speed = getCurrentSpeed();
+    if (speed != 1.0) {
+        [player setVideoControllerPlaybackRate:speed];
+    }
+    updateSpeedButtonUI();
+}
+
+static void DYYYPlayerExpandContentViewForFullScreen(UIView *contentView) {
+    if (!DYYYGetBool(@"DYYYEnableFullScreen")) return;
+    if (!contentView || !contentView.superview) return;
+    CGRect frame = contentView.frame;
+    CGFloat parentHeight = contentView.superview.frame.size.height;
+    if (frame.size.height == parentHeight - gCurrentTabBarHeight) {
+        frame.size.height = parentHeight;
+        contentView.frame = frame;
+    } else if (frame.size.height == parentHeight - (gCurrentTabBarHeight * 2)) {
+        frame.size.height = parentHeight - gCurrentTabBarHeight;
+        contentView.frame = frame;
+    }
+}
+
+// 横屏入口视频画面居中修正（原 TTMetalView / TTMetalViewNew 两份拷贝合并）
+static CGPoint DYYYMetalViewAdjustedCenter(UIView *view, CGPoint center) {
+    if (!DYYYGetBool(@"DYYYEnableFullScreen")) return center;
+    if (CGRectGetWidth(view.bounds) + 0.5f < [UIScreen mainScreen].bounds.size.width) return center;
+    UIViewController *vc = [DYYYUtils firstAvailableViewControllerFromView:view];
+    Class playClass = NSClassFromString(@"AWEPlayVideoViewController");
+    if (!playClass || ![vc isKindOfClass:playClass]) return center;
+    AWEAwemeModel *model = [(AWEPlayVideoViewController *)vc model];
+    if (![model respondsToSelector:@selector(isShowLandscapeEntryView)] || !model.isShowLandscapeEntryView) return center;
+    CGFloat offset = gCurrentTabBarHeight > 0 ? gCurrentTabBarHeight : originalTabBarHeight;
+    if (offset > 0) center.y -= offset * 0.5;
+    return center;
+}
+
 @interface AWEFeedProgressSlider (DYYYProgressLabel)
 - (NSString *)dyyy_formatTimeFromSeconds:(CGFloat)seconds;
 - (CGFloat)dyyy_modelDurationInSeconds;
@@ -7853,28 +7915,6 @@ static Class tabBarButtonClass = nil;
         }
     }
 
-    if (!useFullHeight && [currentReferString isEqualToString:@"chat"]) {
-        static NSNumber *shouldRestoreChat = nil;
-        static dispatch_once_t onceToken;
-        dispatch_once(&onceToken, ^{
-          BOOL includeChat = NO;
-          Class managerClass = %c(AWEVersionUpdateManager);
-          if (managerClass && [managerClass respondsToSelector:@selector(sharedInstance)]) {
-              AWEVersionUpdateManager *manager = [managerClass sharedInstance];
-              if ([manager respondsToSelector:@selector(currentVersion)]) {
-                  NSString *currentVersion = manager.currentVersion;
-                  if (currentVersion.length > 0) {
-                      includeChat = ([DYYYUtils compareVersion:currentVersion toVersion:@"35.5.0"] == NSOrderedAscending);
-                  }
-              }
-          }
-          shouldRestoreChat = @(includeChat);
-        });
-
-        if (shouldRestoreChat.boolValue) {
-            useFullHeight = YES;
-        }
-    }
 
     // 父容器本身已经比屏幕矮一个底栏（底栏在容器外面）时，不能再减一次，否则文案悬空（873-83=790）
     if (!useFullHeight && gCurrentTabBarHeight > 0 &&
@@ -7895,6 +7935,9 @@ static Class tabBarButtonClass = nil;
     // 当前高度无关，保证每张图目标高度一致。
     AWEAwemeModel *interactionModel = self.model;
     BOOL isAlbumPost = interactionModel && (interactionModel.albumImages.count > 0 || interactionModel.awemeType == 68 || interactionModel.isNewTextMode);
+    // 注：直播预览不走本 VC（走 AWELiveNewPreStreamViewController +
+    // IESLiveStackView），1.12 在这里给直播卡封顶真机无效，1.13 已移除，
+    // 直播底部错位在 DYYYPrestreamStackTransform 处修。
     if (isAlbumPost && gCurrentTabBarHeight > 0) {
         CGFloat albumMaxHeight = [UIScreen mainScreen].bounds.size.height - gCurrentTabBarHeight;
         frame.size.height = MIN(superviewHeight, albumMaxHeight);
@@ -8144,48 +8187,14 @@ static Class tabBarButtonClass = nil;
 
 - (void)setIsAutoPlay:(BOOL)arg0 {
     %orig(arg0);
-    if (!DYYYShouldHandleSpeedFeatures()) {
-        return;
-    }
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-      if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYUserAgreementAccepted"]) {
-          float defaultSpeed = [[NSUserDefaults standardUserDefaults] floatForKey:@"DYYYDefaultSpeed"];
-          if (defaultSpeed > 0 && defaultSpeed != 1) {
-              dispatch_async(dispatch_get_main_queue(), ^{
-                [self setVideoControllerPlaybackRate:defaultSpeed];
-              });
-          }
-      }
-      float speed = getCurrentSpeed();
-      if (speed != 1.0) {
-          dispatch_async(dispatch_get_main_queue(), ^{
-            [self adjustPlaybackSpeed:speed];
-          });
-      }
-    });
+    DYYYPlayerApplySpeedOnAutoPlay(self);
 }
 
 - (void)prepareForDisplay {
     %orig;
-    if (!DYYYShouldHandleSpeedFeatures()) {
-        return;
-    }
-
-    BOOL autoRestoreSpeed = [[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYAutoRestoreSpeed"];
-    if (autoRestoreSpeed) {
-        setCurrentSpeedIndex(0);
-    }
-    float speed = getCurrentSpeed();
-    if (speed != 1.0) {
-        [self adjustPlaybackSpeed:speed];
-    }
-    updateSpeedButtonUI();
+    DYYYPlayerApplySpeedOnPrepare(self);
 }
 
-%new
-- (void)adjustPlaybackSpeed:(float)speed {
-    [self setVideoControllerPlaybackRate:speed];
-}
 
 %end
 
@@ -8193,66 +8202,19 @@ static Class tabBarButtonClass = nil;
 
 - (void)viewDidLayoutSubviews {
     %orig;
-    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
-        UIView *contentView = self.contentView;
-        if (contentView && contentView.superview) {
-            CGRect frame = contentView.frame;
-            CGFloat parentHeight = contentView.superview.frame.size.height;
-
-            if (frame.size.height == parentHeight - gCurrentTabBarHeight) {
-                frame.size.height = parentHeight;
-                contentView.frame = frame;
-            } else if (frame.size.height == parentHeight - (gCurrentTabBarHeight * 2)) {
-                frame.size.height = parentHeight - gCurrentTabBarHeight;
-                contentView.frame = frame;
-            }
-        }
-    }
+    DYYYPlayerExpandContentViewForFullScreen(self.contentView);
 }
 
 - (void)setIsAutoPlay:(BOOL)arg0 {
     %orig(arg0);
-    if (!DYYYShouldHandleSpeedFeatures()) {
-        return;
-    }
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-      if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYUserAgreementAccepted"]) {
-          float defaultSpeed = [[NSUserDefaults standardUserDefaults] floatForKey:@"DYYYDefaultSpeed"];
-          if (defaultSpeed > 0 && defaultSpeed != 1) {
-              dispatch_async(dispatch_get_main_queue(), ^{
-                [self setVideoControllerPlaybackRate:defaultSpeed];
-              });
-          }
-      }
-      float speed = getCurrentSpeed();
-      if (speed != 1.0) {
-          dispatch_async(dispatch_get_main_queue(), ^{
-            [self adjustPlaybackSpeed:speed];
-          });
-      }
-    });
+    DYYYPlayerApplySpeedOnAutoPlay(self);
 }
 
 - (void)prepareForDisplay {
     %orig;
-    if (!DYYYShouldHandleSpeedFeatures()) {
-        return;
-    }
-    BOOL autoRestoreSpeed = [[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYAutoRestoreSpeed"];
-    if (autoRestoreSpeed) {
-        setCurrentSpeedIndex(0);
-    }
-    float speed = getCurrentSpeed();
-    if (speed != 1.0) {
-        [self adjustPlaybackSpeed:speed];
-    }
-    updateSpeedButtonUI();
+    DYYYPlayerApplySpeedOnPrepare(self);
 }
 
-%new
-- (void)adjustPlaybackSpeed:(float)speed {
-    [self setVideoControllerPlaybackRate:speed];
-}
 
 %end
 
@@ -8260,66 +8222,19 @@ static Class tabBarButtonClass = nil;
 
 - (void)viewDidLayoutSubviews {
     %orig;
-    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
-        UIView *contentView = self.contentView;
-        if (contentView && contentView.superview) {
-            CGRect frame = contentView.frame;
-            CGFloat parentHeight = contentView.superview.frame.size.height;
-
-            if (frame.size.height == parentHeight - gCurrentTabBarHeight) {
-                frame.size.height = parentHeight;
-                contentView.frame = frame;
-            } else if (frame.size.height == parentHeight - (gCurrentTabBarHeight * 2)) {
-                frame.size.height = parentHeight - gCurrentTabBarHeight;
-                contentView.frame = frame;
-            }
-        }
-    }
+    DYYYPlayerExpandContentViewForFullScreen(self.contentView);
 }
 
 - (void)setIsAutoPlay:(BOOL)arg0 {
     %orig(arg0);
-    if (!DYYYShouldHandleSpeedFeatures()) {
-        return;
-    }
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-      if ([[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYUserAgreementAccepted"]) {
-          float defaultSpeed = [[NSUserDefaults standardUserDefaults] floatForKey:@"DYYYDefaultSpeed"];
-          if (defaultSpeed > 0 && defaultSpeed != 1) {
-              dispatch_async(dispatch_get_main_queue(), ^{
-                [self setVideoControllerPlaybackRate:defaultSpeed];
-              });
-          }
-      }
-      float speed = getCurrentSpeed();
-      if (speed != 1.0) {
-          dispatch_async(dispatch_get_main_queue(), ^{
-            [self adjustPlaybackSpeed:speed];
-          });
-      }
-    });
+    DYYYPlayerApplySpeedOnAutoPlay(self);
 }
 
 - (void)prepareForDisplay {
     %orig;
-    if (!DYYYShouldHandleSpeedFeatures()) {
-        return;
-    }
-    BOOL autoRestoreSpeed = [[NSUserDefaults standardUserDefaults] boolForKey:@"DYYYAutoRestoreSpeed"];
-    if (autoRestoreSpeed) {
-        setCurrentSpeedIndex(0);
-    }
-    float speed = getCurrentSpeed();
-    if (speed != 1.0) {
-        [self adjustPlaybackSpeed:speed];
-    }
-    updateSpeedButtonUI();
+    DYYYPlayerApplySpeedOnPrepare(self);
 }
 
-%new
-- (void)adjustPlaybackSpeed:(float)speed {
-    [self setVideoControllerPlaybackRate:speed];
-}
 
 %end
 
@@ -8565,6 +8480,63 @@ static Class GuideViewClass = nil;
 static Class MuteViewClass = nil;
 static Class TagViewClass = nil;
 
+// 直播预览（AWELiveNewPreStreamViewController）底部栈的缩放+上移。
+// AWEElementStackView 与 IESLiveStackView 共用一份（原两份拷贝，
+// IES 那份算完又把 transform 覆盖成固定 -20，整段计算成死代码）。
+// 上移量两边不同（真机截图量测，屏高 956pt、底栏高约 83pt）：
+// AWE 栈在 1.11 上移一个底栏高时位置正常，保持不变；IES 栈原生
+// 底边距屏底约 40pt（1.11 上移 20pt 时相关搜索条底边约 896pt、
+// 压进底栏顶约 873pt 共 23pt），正确总上移是差值 83-40=43pt。
+// 1.13 把 IES 也上移整底栏高，多移约 40pt，底部悬空（真机已证），
+// 1.14 起 IES 只移 targetHeight-40。40 是由截图反推的原生底边距，
+// 仍属假设：若 1.14 仍偏，量截图里条底边与底栏顶的差再调这个常数。
+static CGAffineTransform DYYYPrestreamStackTransform(UIView *stackView, BOOL isLiveStack) {
+    const BOOL shouldShiftUp = DYYYGetBool(@"DYYYEnableFullScreen");
+    const CGFloat labelScaleValue = DYYYGetFloat(@"DYYYNicknameScale");
+    const CGFloat targetLabelScale = (labelScaleValue != 0.0) ? MAX(0.01, labelScaleValue) : 1.0;
+    const CGFloat elementScaleValue = DYYYGetFloat(@"DYYYElementScale");
+    const CGFloat targetElementScale = (elementScaleValue != 0.0) ? MAX(0.01, elementScaleValue) : 1.0;
+
+    CGFloat boundsWidth = stackView.bounds.size.width;
+    CGFloat currentScale = 1.0;
+    CGFloat tx = 0;
+    CGFloat ty = 0;
+    UIWindow *keyWindow = [DYYYUtils getActiveWindow];
+    CGFloat targetHeight = (keyWindow && keyWindow.safeAreaInsets.bottom == 0)
+                               ? gCurrentTabBarHeight - originalTabBarHeight
+                               : gCurrentTabBarHeight;
+
+    if ([DYYYUtils containsSubviewOfClass:GuideViewClass inContainer:stackView]) {
+        currentScale = targetLabelScale;
+        tx = 0; // 中对齐
+    } else if ([DYYYUtils containsSubviewOfClass:MuteViewClass inContainer:stackView]) {
+        currentScale = targetElementScale;
+        tx = (boundsWidth - boundsWidth * currentScale) / 2; // 右对齐
+    } else if ([DYYYUtils containsSubviewOfClass:TagViewClass inContainer:stackView]) {
+        currentScale = targetLabelScale;
+        tx = (boundsWidth - boundsWidth * currentScale) / -2; // 左对齐
+    }
+
+    for (UIView *view in [stackView.subviews copy]) {
+        CGFloat viewHeight = view.bounds.size.height;
+        ty += (viewHeight - viewHeight * currentScale) / 2;
+    }
+
+    if (shouldShiftUp) {
+        // IES 栈原生已自带约 40pt 底边距，只补差值；AWE 栈移整底栏高。
+        ty -= isLiveStack ? MAX(0.0, targetHeight - 40.0) : targetHeight;
+    }
+
+    return CGAffineTransformMake(currentScale, 0, 0, currentScale, tx, ty);
+}
+
+static void DYYYApplyPrestreamStackTransform(UIView *stackView, BOOL isLiveStack) {
+    CGAffineTransform targetTransform = DYYYPrestreamStackTransform(stackView, isLiveStack);
+    if (!CGAffineTransformEqualToTransform(stackView.transform, targetTransform)) {
+        stackView.transform = targetTransform;
+    }
+}
+
 %hook AWEElementStackView
 
 - (void)setAlpha:(CGFloat)alpha {
@@ -8693,49 +8665,7 @@ static Class TagViewClass = nil;
     UIViewController *viewController = [DYYYUtils firstAvailableViewControllerFromView:self];
 
     if ([viewController isKindOfClass:%c(AWELiveNewPreStreamViewController)]) {
-        const BOOL shouldShiftUp = DYYYGetBool(@"DYYYEnableFullScreen");
-        const CGFloat labelScaleValue = DYYYGetFloat(@"DYYYNicknameScale");
-        const CGFloat targetLabelScale = (labelScaleValue != 0.0) ? MAX(0.01, labelScaleValue) : 1.0;
-        const CGFloat elementScaleValue = DYYYGetFloat(@"DYYYElementScale");
-        const CGFloat targetElementScale = (elementScaleValue != 0.0) ? MAX(0.01, elementScaleValue) : 1.0;
-
-        CGAffineTransform targetTransform = CGAffineTransformIdentity;
-        CGFloat boundsWidth = self.bounds.size.width;
-        CGFloat currentScale = 1.0;
-        CGFloat targetHeight, tx, ty = 0;
-        UIWindow *keyWindow = [DYYYUtils getActiveWindow];
-        if (keyWindow && keyWindow.safeAreaInsets.bottom == 0) {
-            targetHeight = gCurrentTabBarHeight - originalTabBarHeight;
-        } else {
-            targetHeight = gCurrentTabBarHeight;
-        }
-
-        if ([DYYYUtils containsSubviewOfClass:GuideViewClass inContainer:self]) {
-            currentScale = targetLabelScale;
-            tx = 0; // 中对齐
-        } else if ([DYYYUtils containsSubviewOfClass:MuteViewClass inContainer:self]) {
-            currentScale = targetElementScale;
-            tx = (boundsWidth - boundsWidth * currentScale) / 2; // 右对齐
-        } else if ([DYYYUtils containsSubviewOfClass:TagViewClass inContainer:self]) {
-            currentScale = targetLabelScale;
-            tx = (boundsWidth - boundsWidth * currentScale) / -2; // 左对齐
-        }
-
-        NSArray *subviews = [self.subviews copy];
-        for (UIView *view in subviews) {
-            CGFloat viewHeight = view.bounds.size.height;
-            ty += (viewHeight - viewHeight * currentScale) / 2;
-        }
-
-        if (shouldShiftUp) {
-            ty -= targetHeight;
-        }
-
-        targetTransform = CGAffineTransformMake(currentScale, 0, 0, currentScale, tx, ty);
-
-        if (!CGAffineTransformEqualToTransform(self.transform, targetTransform)) {
-            self.transform = targetTransform;
-        }
+        DYYYApplyPrestreamStackTransform((UIView *)self, NO);
     }
 
     if ([viewController isKindOfClass:%c(AWEPlayInteractionViewController)]) {
@@ -8907,48 +8837,7 @@ static Class TagViewClass = nil;
     UIViewController *viewController = [DYYYUtils firstAvailableViewControllerFromView:self];
 
     if ([viewController isKindOfClass:%c(AWELiveNewPreStreamViewController)]) {
-        const BOOL shouldShiftUp = DYYYGetBool(@"DYYYEnableFullScreen");
-        const CGFloat labelScaleValue = DYYYGetFloat(@"DYYYNicknameScale");
-        const CGFloat targetLabelScale = (labelScaleValue != 0.0) ? MAX(0.01, labelScaleValue) : 1.0;
-        const CGFloat elementScaleValue = DYYYGetFloat(@"DYYYElementScale");
-        const CGFloat targetElementScale = (elementScaleValue != 0.0) ? MAX(0.01, elementScaleValue) : 1.0;
-
-        CGAffineTransform targetTransform = CGAffineTransformIdentity;
-        CGFloat boundsWidth = self.bounds.size.width;
-        CGFloat currentScale = 1.0;
-        CGFloat targetHeight, tx, ty = 0;
-        UIWindow *keyWindow = [DYYYUtils getActiveWindow];
-        if (keyWindow && keyWindow.safeAreaInsets.bottom == 0) {
-            targetHeight = gCurrentTabBarHeight - originalTabBarHeight;
-        } else {
-            targetHeight = gCurrentTabBarHeight;
-        }
-
-        if ([DYYYUtils containsSubviewOfClass:GuideViewClass inContainer:self]) {
-            currentScale = targetLabelScale;
-            tx = 0; // 中对齐
-        } else if ([DYYYUtils containsSubviewOfClass:MuteViewClass inContainer:self]) {
-            currentScale = targetElementScale;
-            tx = (boundsWidth - boundsWidth * currentScale) / 2; // 右对齐
-        } else if ([DYYYUtils containsSubviewOfClass:TagViewClass inContainer:self]) {
-            currentScale = targetLabelScale;
-            tx = (boundsWidth - boundsWidth * currentScale) / -2; // 左对齐
-        }
-
-        NSArray *subviews = [self.subviews copy];
-        for (UIView *view in subviews) {
-            CGFloat viewHeight = view.bounds.size.height;
-            ty += (viewHeight - viewHeight * currentScale) / 2;
-        }
-
-        if (shouldShiftUp) {
-            ty -= targetHeight;
-        }
-        targetTransform = CGAffineTransformMakeTranslation(0, -20);
-
-        if (!CGAffineTransformEqualToTransform(self.transform, targetTransform)) {
-            self.transform = targetTransform;
-        }
+        DYYYApplyPrestreamStackTransform((UIView *)self, YES);
     }
 }
 
@@ -9068,63 +8957,13 @@ static Class TagViewClass = nil;
 
 %hook TTMetalView
 - (void)setCenter:(CGPoint)center {
-    BOOL shouldAdjust = NO;
-    UIView *view = (UIView *)self;
-    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
-        CGFloat viewWidth = CGRectGetWidth(view.bounds);
-        CGFloat screenWidth = [UIScreen mainScreen].bounds.size.width;
-        if (viewWidth + 0.5f >= screenWidth) {
-            UIViewController *vc = [DYYYUtils firstAvailableViewControllerFromView:view];
-            Class playClass = %c(AWEPlayVideoViewController);
-            if (playClass && [vc isKindOfClass:playClass]) {
-                AWEPlayVideoViewController *playVC = (AWEPlayVideoViewController *)vc;
-                AWEAwemeModel *model = playVC.model;
-                if ([model respondsToSelector:@selector(isShowLandscapeEntryView)] && model.isShowLandscapeEntryView) {
-                    shouldAdjust = YES;
-                }
-            }
-        }
-    }
-
-    if (shouldAdjust) {
-        CGFloat offset = gCurrentTabBarHeight > 0 ? gCurrentTabBarHeight : originalTabBarHeight;
-        if (offset > 0) {
-            center.y -= offset * 0.5;
-        }
-    }
-
-    %orig(center);
+    %orig(DYYYMetalViewAdjustedCenter((UIView *)self, center));
 }
 %end
 
 %hook TTMetalViewNew
 - (void)setCenter:(CGPoint)center {
-    BOOL shouldAdjust = NO;
-    UIView *view = (UIView *)self;
-    if (DYYYGetBool(@"DYYYEnableFullScreen")) {
-        CGFloat viewWidth = CGRectGetWidth(view.bounds);
-        CGFloat screenWidth = [UIScreen mainScreen].bounds.size.width;
-        if (viewWidth + 0.5f >= screenWidth) {
-            UIViewController *vc = [DYYYUtils firstAvailableViewControllerFromView:view];
-            Class playClass = %c(AWEPlayVideoViewController);
-            if (playClass && [vc isKindOfClass:playClass]) {
-                AWEPlayVideoViewController *playVC = (AWEPlayVideoViewController *)vc;
-                AWEAwemeModel *model = playVC.model;
-                if ([model respondsToSelector:@selector(isShowLandscapeEntryView)] && model.isShowLandscapeEntryView) {
-                    shouldAdjust = YES;
-                }
-            }
-        }
-    }
-
-    if (shouldAdjust) {
-        CGFloat offset = gCurrentTabBarHeight > 0 ? gCurrentTabBarHeight : originalTabBarHeight;
-        if (offset > 0) {
-            center.y -= offset * 0.5;
-        }
-    }
-
-    %orig(center);
+    %orig(DYYYMetalViewAdjustedCenter((UIView *)self, center));
 }
 %end
 
@@ -9469,39 +9308,6 @@ static NSString *const kHideRecentUsersKey = @"DYYYHideSidebarRecentUsers";
 
 %end
 
-@interface UIDropShadowView : UIView
-@end
-
-// 修复 ios26 模态透明效果
-// %hook UIDropShadowView
-
-// - (void)didMoveToSuperview {
-//     %orig;
-
-//     if (@available(iOS 26.0, *)) {
-//         self.backgroundColor = UIColor.clearColor;
-//         self.opaque = NO;
-//     }
-// }
-
-// - (void)layoutSubviews {
-//     %orig;
-
-//     if (@available(iOS 26.0, *)) {
-//         self.backgroundColor = UIColor.clearColor;
-//         self.opaque = NO;
-//     }
-// }
-
-// - (void)setBackgroundColor:(UIColor *)color {
-//     if (@available(iOS 26.0, *)) {
-//         %orig(UIColor.clearColor);
-//         return;
-//     }
-//     %orig;
-// }
-
-// %end
 
 %hook AFDViewedBottomView
 - (void)layoutSubviews {
@@ -9584,24 +9390,6 @@ static NSString *const kHideRecentUsersKey = @"DYYYHideSidebarRecentUsers";
 
 // 隐藏键盘 AI
 static __weak UIView *cachedHideView = nil;
-static void hideParentViewsSubviews(UIView *view) {
-    if (!view)
-        return;
-    UIView *parentView = [view superview];
-    if (!parentView)
-        return;
-    UIView *grandParentView = [parentView superview];
-    if (!grandParentView)
-        return;
-    UIView *greatGrandParentView = [grandParentView superview];
-    if (!greatGrandParentView)
-        return;
-    cachedHideView = greatGrandParentView;
-    for (UIView *subview in greatGrandParentView.subviews) {
-        subview.hidden = YES;
-    }
-}
-
 // 递归查找目标视图
 static void findTargetViewInView(UIView *view) {
     if (cachedHideView)
@@ -10253,7 +10041,536 @@ static BOOL DYYYShouldBlockFeedNowPlaying(void) {
 %end
 
 
+
+#pragma mark - 消息页一键清未读（顶栏清理图标）
+// 在消息页顶栏「消息」标题旁加小图标，点一下把会话列表里所有未读
+// 会话在本地标已读、清红点，但不上报服务端：对方仍看不到已读，
+// 服务端 readIndex 不推进。与「私信防已读」同路（sendToServer=NO），
+// 且不依赖防已读开关——开关关着时点清理也不上报。点击后开一个短暂
+// 的「只本地清」窗口，兜住会话已读方法异步触发的上报；窗口内所有
+// TIMX 已读上报一律压成不上报，窗口过后恢复原样（防已读开关照旧）。
+static NSTimeInterval dyyyLocalOnlyMarkReadUntil = 0;
+static BOOL DYYYLocalOnlyMarkReadActive(void) {
+    return [NSDate timeIntervalSinceReferenceDate] < dyyyLocalOnlyMarkReadUntil;
+}
+// 是否禁止已读上报：防已读开着，或正处在一键清未读的只本地清窗口
+static BOOL DYYYShouldSuppressReadReceipt(void) {
+    return DYYYGetBool(@"DYYYHideReadReceipt") || DYYYLocalOnlyMarkReadActive();
+}
+
+static id DYYYSafeValueForKey(id obj, NSString *key) {
+    if (!obj || ![obj respondsToSelector:NSSelectorFromString(key)]) return nil;
+    @try { return [obj valueForKey:key]; } @catch (NSException *e) { return nil; }
+}
+
+static BOOL DYYYClassNameContains(id obj, NSString *needle) {
+    return [NSStringFromClass([obj class]) rangeOfString:needle options:NSCaseInsensitiveSearch].location != NSNotFound;
+}
+
+#pragma mark - 清未读红点擦除（仅消息页主线程）
+// 1.22 大刀简化：砍掉总未读回调 swizzle（1.21 真机崩溃源头：改过的
+// cid dict/总数传回 TIMX 原实现后 EXC_BAD_ACCESS）和未读 getter 全量
+// 枚举 swizzle（1.18 重开卡死源头），启动期不再装任何压制、不碰
+// TIMX 后台线程。只保留：顶栏清理图标 + 只本地清窗口（不上报、防
+// 已读不受影响）+ 消息页内 UI 擦红点/底栏 badge 基线压差。代价：
+// 红点压制变弱，重启后要进消息页才擦，个别入口可能漏；换不再
+// 卡死闪退。点清理时记录可见带红点 cell 的标题->副标题与底栏
+// badge 总数存本地，之后在消息页主线程按记录擦除/压差；副标题
+// 变了（来了新消息）就不擦，红点正常亮。
+static NSString *const kDYYYClearedCellsKey = @"DYYYClearedCellsV1";
+static NSString *const kDYYYClearedTabBadgeKey = @"DYYYClearedTabBadgeV1";
+static long long DYYYNumberValue(id v) {
+    if ([v isKindOfClass:[NSNumber class]]) return [v longLongValue];
+    if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0) {
+        NSScanner *sc = [NSScanner scannerWithString:v];
+        long long n = 0;
+        if ([sc scanLongLong:&n] && sc.isAtEnd) return n;
+    }
+    return 0;
+}
+
+// --- UI 擦除：按标题+副标题匹配隐藏已清会话的红点 ---
+static char kDYYYScrubbedBadgeKey;
+static BOOL DYYYIsBadgeLikeView(UIView *v) {
+    if (v.hidden || v.alpha < 0.1) return NO;
+    CGSize sz = v.bounds.size;
+    if (sz.height < 5 || sz.height > 26 || sz.width < 5 || sz.width > 44) return NO;
+    UIColor *bg = v.backgroundColor;
+    if (!bg) return NO;
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (![bg getRed:&r green:&g blue:&b alpha:&a]) return NO;
+    if (!(r > 0.65 && g < 0.4 && b < 0.4 && a > 0.5)) return NO;
+    if ([v isKindOfClass:[UILabel class]]) {
+        NSString *t = [(UILabel *)v text];
+        if (t.length && DYYYNumberValue(t) <= 0) return NO;
+    }
+    return YES;
+}
+static void DYYYCollectLabels(UIView *root, NSMutableArray *labels, NSMutableArray *badges) {
+    for (UIView *sub in root.subviews) {
+        if ([sub isKindOfClass:[UILabel class]] && [(UILabel *)sub text].length) [labels addObject:sub];
+        if (DYYYIsBadgeLikeView(sub)) [badges addObject:sub];
+        DYYYCollectLabels(sub, labels, badges);
+    }
+}
+static BOOL DYYYIsTimeLikeText(NSString *t) {
+    return [t containsString:@":"] || [t containsString:@"前"] || [t containsString:@"昨天"] ||
+           [t containsString:@"刚刚"] || [t hasPrefix:@"周"] || DYYYNumberValue(t) > 0;
+}
+// 点清理时记录当前可见带红点 cell 的标题->副标题，重启后仍可匹配擦除
+static NSInteger DYYYRecordVisibleClearedCells(UIViewController *vc) {
+    NSMutableDictionary *cells = [[[NSUserDefaults standardUserDefaults]
+        objectForKey:kDYYYClearedCellsKey] mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSInteger recorded = 0;
+    NSMutableArray *queue = [NSMutableArray arrayWithObject:vc.view];
+    while (queue.count) {
+        UIView *v = queue.firstObject; [queue removeObjectAtIndex:0];
+        NSArray *visible = nil;
+        if ([v isKindOfClass:[UITableView class]]) visible = [(UITableView *)v visibleCells];
+        if ([v isKindOfClass:[UICollectionView class]]) visible = [(UICollectionView *)v visibleCells];
+        for (UIView *cell in visible ?: @[]) {
+            NSMutableArray *labels = [NSMutableArray array], *badges = [NSMutableArray array];
+            DYYYCollectLabels(cell, labels, badges);
+            if (!badges.count) continue;
+            NSMutableArray *texts = [NSMutableArray array];
+            for (UILabel *l in labels) if (!DYYYIsTimeLikeText(l.text)) [texts addObject:l.text];
+            if (!texts.count) continue;
+            [texts sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+                return [@(b.length) compare:@(a.length)];
+            }];
+            cells[texts[0]] = texts.count > 1 ? texts[1] : @"";
+            recorded++;
+        }
+        [queue addObjectsFromArray:v.subviews];
+    }
+    if (recorded) [[NSUserDefaults standardUserDefaults] setObject:cells forKey:kDYYYClearedCellsKey];
+    return recorded;
+}
+static NSTimeInterval dyyyLastScrub = 0;
+static BOOL dyyyScrubbing = NO;
+static void DYYYScrubClearedBadges(UIViewController *vc) {
+    if (!vc.isViewLoaded || dyyyScrubbing) return;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - dyyyLastScrub < 0.4) return;
+    dyyyLastScrub = now;
+    dyyyScrubbing = YES;
+    NSDictionary *cells = [[NSUserDefaults standardUserDefaults] objectForKey:kDYYYClearedCellsKey];
+    if ([cells isKindOfClass:[NSDictionary class]] && cells.count) {
+        NSMutableArray *queue = [NSMutableArray arrayWithObject:vc.view];
+        while (queue.count) {
+            UIView *v = queue.firstObject; [queue removeObjectAtIndex:0];
+            NSArray *visible = nil;
+            if ([v isKindOfClass:[UITableView class]]) visible = [(UITableView *)v visibleCells];
+            if ([v isKindOfClass:[UICollectionView class]]) visible = [(UICollectionView *)v visibleCells];
+            for (UIView *cell in visible ?: @[]) {
+                NSMutableArray *labels = [NSMutableArray array], *badges = [NSMutableArray array];
+                DYYYCollectLabels(cell, labels, badges);
+                NSMutableSet *texts = [NSMutableSet set];
+                for (UILabel *l in labels) [texts addObject:l.text];
+                BOOL match = NO;
+                for (NSString *title in cells) {
+                    NSString *sub = cells[title];
+                    if ([texts containsObject:title] && (!sub.length || [texts containsObject:sub])) {
+                        match = YES; break;
+                    }
+                }
+                for (UIView *badge in badges) {
+                    if (match) {
+                        badge.hidden = YES;
+                        objc_setAssociatedObject(badge, &kDYYYScrubbedBadgeKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                }
+                if (!match) { // cell 复用给别的会话时恢复被擦过的 badge
+                    NSMutableArray *all = [NSMutableArray arrayWithObject:cell];
+                    while (all.count) {
+                        UIView *x = all.firstObject; [all removeObjectAtIndex:0];
+                        if (objc_getAssociatedObject(x, &kDYYYScrubbedBadgeKey)) {
+                            x.hidden = NO;
+                            objc_setAssociatedObject(x, &kDYYYScrubbedBadgeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        }
+                        [all addObjectsFromArray:x.subviews];
+                    }
+                }
+            }
+            [queue addObjectsFromArray:v.subviews];
+        }
+    }
+    // 底栏消息 badge：按清理时记录的总数压掉，新消息超过基线才显示差值
+    long long tabBase = [[[NSUserDefaults standardUserDefaults]
+        objectForKey:kDYYYClearedTabBadgeKey] longLongValue];
+    if (tabBase > 0 && vc.tabBarController) {
+        static long long lastEffective = -1;
+        for (UITabBarItem *item in vc.tabBarController.tabBar.items) {
+            long long cur = DYYYNumberValue(item.badgeValue);
+            if (cur <= 0 || cur == lastEffective) continue;
+            long long eff = MAX(0LL, cur - tabBase);
+            item.badgeValue = eff > 0 ? [NSString stringWithFormat:@"%lld", eff] : nil;
+            lastEffective = eff;
+        }
+    }
+    dyyyScrubbing = NO;
+}
+// 擦红点不在 layout 内同步做：改 hidden 会再触发布局，
+// 与原生布局互相触发可形成死循环（watchdog）。合并到下一 runloop。
+static BOOL dyyyScrubScheduled = NO;
+static void DYYYScrubClearedBadgesAsync(UIViewController *vc) {
+    if (dyyyScrubScheduled) return;
+    dyyyScrubScheduled = YES;
+    __weak UIViewController *weakVC = vc;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        dyyyScrubScheduled = NO;
+        if (weakVC) DYYYScrubClearedBadges(weakVC);
+    });
+}
+static void DYYYRecordTabBadgeBaseline(UIViewController *vc) {
+    if (!vc.tabBarController) return;
+    long long mx = 0;
+    for (UITabBarItem *item in vc.tabBarController.tabBar.items)
+        mx = MAX(mx, DYYYNumberValue(item.badgeValue));
+    if (mx > 0) [[NSUserDefaults standardUserDefaults] setObject:@(mx) forKey:kDYYYClearedTabBadgeKey];
+}
+
+// 从消息页控制器出发，沿 ivar 收集会话/聊天模型对象（不依赖具体类名）
+static NSArray *DYYYCollectChatModels(UIViewController *rootVC) {
+    NSMutableArray *models = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    NSMutableArray *queue = [NSMutableArray arrayWithObject:@[rootVC, @0]];
+    for (UIViewController *child in rootVC.childViewControllers) {
+        [queue addObject:@[child, @0]];
+    }
+    NSUInteger scanned = 0;
+    while (queue.count && scanned < 3000) {
+        NSArray *item = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        id obj = item[0];
+        NSInteger depth = [item[1] integerValue];
+        if (!obj || [seen containsObject:[NSValue valueWithPointer:(__bridge void *)obj]]) continue;
+        [seen addObject:[NSValue valueWithPointer:(__bridge void *)obj]];
+        scanned++;
+        if ([obj isKindOfClass:[NSArray class]]) {
+            for (id el in (NSArray *)obj) {
+                if (!el || [el isKindOfClass:[NSString class]] || [el isKindOfClass:[NSNumber class]]) continue;
+                BOOL chatLike = DYYYClassNameContains(el, @"Conversation") || DYYYClassNameContains(el, @"Chat");
+                BOOL hasUnread = [el respondsToSelector:@selector(unreadCount)] || [el respondsToSelector:@selector(badgeCount)];
+                if (chatLike || hasUnread) [models addObject:el];
+                if (depth < 4) [queue addObject:@[el, @(depth + 1)]];
+            }
+            continue;
+        }
+        if ([obj isKindOfClass:[NSDictionary class]]) {
+            if (depth < 4) for (id v in [(NSDictionary *)obj allValues]) [queue addObject:@[v, @(depth + 1)]];
+            continue;
+        }
+        if ([obj isKindOfClass:[UIView class]] && ![obj isKindOfClass:[UIViewController class]]) continue;
+        NSString *cls = NSStringFromClass([obj class]);
+        BOOL ours = [cls hasPrefix:@"AWE"] || [cls hasPrefix:@"IES"] || [cls hasPrefix:@"TIMX"] ||
+                    [cls hasPrefix:@"Flow"] || [obj isKindOfClass:[UIViewController class]];
+        if (!ours || depth >= 3) continue;
+        Class c = [obj class];
+        while (c && c != [NSObject class] && c != [UIViewController class] && c != [UIView class]) {
+            unsigned int count = 0;
+            Ivar *ivars = class_copyIvarList(c, &count);
+            for (unsigned int i = 0; i < count; i++) {
+                const char *type = ivar_getTypeEncoding(ivars[i]);
+                if (!type || type[0] != '@') continue;
+                id val = nil;
+                @try { val = object_getIvar(obj, ivars[i]); } @catch (NSException *e) { val = nil; }
+                if (val) [queue addObject:@[val, @(depth + 1)]];
+            }
+            free(ivars);
+            c = class_getSuperclass(c);
+        }
+    }
+    return models;
+}
+
+static NSInteger DYYYMarkAllConversationsRead(UIViewController *rootVC) {
+    NSArray *models = DYYYCollectChatModels(rootVC);
+    NSMutableSet *done = [NSMutableSet set];
+    NSInteger marked = 0;
+    NSArray *convKeys = @[@"conversation", @"con", @"chat", @"conversationModel", @"iesimConversation", @"flowConversation"];
+    NSArray *unreadKeys = @[@"unreadCount", @"badgeCount", @"unreadMessageCount", @"muteUnreadCount"];
+    NSArray *markSelectors = @[@"clearUnreadCount", @"resetUnreadCount", @"clearUnreadMessage",
+                               @"markConversationAsRead", @"markAsRead", @"markConversationRead",
+                               @"markAsReadToNoticeServer"];
+    for (id model in models) {
+        if (marked >= 300) break;
+        NSMutableArray *targets = [NSMutableArray arrayWithObject:model];
+        for (NSString *key in convKeys) {
+            id v = DYYYSafeValueForKey(model, key);
+            if (v && ![targets containsObject:v]) [targets addObject:v];
+        }
+        // 未读判定：任一未读数 >0 或红点标记为真才处理；
+        // 完全拿不到未读信息时，只对名字带 Conversation 且有已读方法的对象兜底处理
+        BOOL hasInfo = NO, isUnread = NO;
+        for (id target in targets) {
+            for (NSString *key in unreadKeys) {
+                id v = DYYYSafeValueForKey(target, key);
+                if ([v isKindOfClass:[NSNumber class]]) {
+                    hasInfo = YES;
+                    if ([v longLongValue] > 0) isUnread = YES;
+                }
+            }
+            for (NSString *key in @[@"hasUnread", @"showRedDot", @"hasRedDot"]) {
+                id v = DYYYSafeValueForKey(target, key);
+                if ([v isKindOfClass:[NSNumber class]]) {
+                    hasInfo = YES;
+                    if ([v boolValue]) isUnread = YES;
+                }
+            }
+        }
+        BOOL didMark = NO;
+        // 直接把显示未读数清零（刷新后靠 UI 擦除兜底）
+        if (isUnread) {
+            for (id target in targets) {
+                for (NSString *setter in @[@"setChatCellDisplayUnreadCount:", @"setChatCellDisplayDotUnreadCount:",
+                                           @"setUnreadCount:", @"setBadgeCount:"]) {
+                    SEL sel = NSSelectorFromString(setter);
+                    if (![target respondsToSelector:sel]) continue;
+                    Method m = class_getInstanceMethod([target class], sel);
+                    char *t = m ? method_copyArgumentType(m, 2) : NULL;
+                    @try {
+                        if (t && t[0] == '@')
+                            ((void (*)(id, SEL, id))objc_msgSend)(target, sel, @0);
+                        else if (t && strchr("qQiIlL", t[0]))
+                            ((void (*)(id, SEL, NSInteger))objc_msgSend)(target, sel, 0);
+                    } @catch (NSException *e) {}
+                    free(t);
+                }
+            }
+        }
+        for (id target in targets) {
+            NSValue *ptr = [NSValue valueWithPointer:(__bridge void *)target];
+            if ([done containsObject:ptr]) { didMark = YES; break; }
+            for (NSString *selName in markSelectors) {
+                SEL sel = NSSelectorFromString(selName);
+                if (![target respondsToSelector:sel]) continue;
+                if (hasInfo && !isUnread) break;
+                if (!hasInfo && !DYYYClassNameContains(target, @"Conversation")) break;
+                @try {
+                    ((void (*)(id, SEL))objc_msgSend)(target, sel);
+                    [done addObject:ptr];
+                    didMark = YES;
+                } @catch (NSException *e) {}
+                break;
+            }
+            if (didMark) break;
+        }
+        // 兜底：直接走 TIMX 上报算子（会话对象本身没有无参已读方法时）
+        if (!didMark && isUnread) {
+            for (id target in targets) {
+                if (!DYYYClassNameContains(target, @"Conversation")) continue;
+                NSValue *ptr = [NSValue valueWithPointer:(__bridge void *)target];
+                if ([done containsObject:ptr]) { didMark = YES; break; }
+                Class opClass = objc_getClass("TIMXMessageMarkAsReadOperator");
+                if (!opClass) break;
+                id pull = DYYYSafeValueForKey(target, @"pullIndex") ?: DYYYSafeValueForKey(target, @"maxPullIndex");
+                id badge = DYYYSafeValueForKey(target, @"badgeCount") ?: DYYYSafeValueForKey(target, @"unreadCount");
+                @try {
+                    id op = [[opClass alloc] init];
+                    SEL sel = @selector(markConversationAsRead:tillPullIndex:tillBadgeCount:tillThreadbadgeCountInfo:tillMuteReadBadgeCountInfos:sendToServer:context:completion:);
+                    ((void (*)(id, SEL, id, id, id, id, id, BOOL, id, id))objc_msgSend)(op, sel, target, pull, badge, nil, nil, NO, nil, nil);
+                    [done addObject:ptr];
+                    didMark = YES;
+                } @catch (NSException *e) {}
+                break;
+            }
+        }
+        if (didMark) marked++;
+    }
+    return marked;
+}
+
+static char kDYYYMarkAllReadButtonKey;
+static char kDYYYMarkAllReadLabelKey;
+
+static UILabel *DYYYFindMessageTitleLabel(UIView *root) {
+    NSMutableArray *queue = [NSMutableArray arrayWithObject:root];
+    UILabel *best = nil;
+    CGFloat bestScore = CGFLOAT_MAX;
+    while (queue.count) {
+        UIView *v = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        for (UIView *sub in v.subviews) {
+            if ([sub isKindOfClass:[UILabel class]]) {
+                UILabel *label = (UILabel *)sub;
+                if ([label.text isEqualToString:@"消息"] && !label.hidden && label.alpha > 0.1) {
+                    CGRect r = [label convertRect:label.bounds toView:root];
+                    if (r.origin.y < 170 && r.size.width < 90 && r.size.width > 10) {
+                        CGFloat score = fabs(CGRectGetMidX(r) - root.bounds.size.width / 2.0);
+                        if (score < bestScore) { bestScore = score; best = label; }
+                    }
+                }
+            }
+            if (![sub isKindOfClass:[UITableView class]] && ![sub isKindOfClass:[UICollectionView class]]) {
+                [queue addObject:sub];
+            }
+        }
+    }
+    return best;
+}
+
+static void DYYYInstallMarkAllReadButton(UIViewController *vc) {
+    if (!vc.isViewLoaded) return;
+    UIButton *button = objc_getAssociatedObject(vc, &kDYYYMarkAllReadButtonKey);
+    UILabel *label = objc_getAssociatedObject(vc, &kDYYYMarkAllReadLabelKey);
+    if (!label || !label.superview) {
+        label = DYYYFindMessageTitleLabel(vc.view);
+        if (label) objc_setAssociatedObject(vc, &kDYYYMarkAllReadLabelKey, label, OBJC_ASSOCIATION_ASSIGN);
+    }
+    if (!button) {
+        button = [UIButton buttonWithType:UIButtonTypeSystem];
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightRegular];
+        [button setImage:[UIImage systemImageNamed:@"checkmark.circle" withConfiguration:cfg] forState:UIControlStateNormal];
+        button.tintColor = [UIColor colorWithWhite:1.0 alpha:0.85];
+        button.accessibilityLabel = @"清除未读";
+        [button addTarget:vc action:@selector(dyyy_markAllReadTapped) forControlEvents:UIControlEventTouchUpInside];
+        objc_setAssociatedObject(vc, &kDYYYMarkAllReadButtonKey, button, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    UIView *host = label.superview ?: vc.view;
+    if (button.superview != host) {
+        [button removeFromSuperview];
+        [host addSubview:button];
+    }
+    if (label && label.superview == host) {
+        CGRect lf = label.frame;
+        CGFloat bh = MIN(lf.size.height, 20); button.frame = CGRectMake(CGRectGetMaxX(lf) + 1, CGRectGetMidY(lf) - bh / 2, 20, bh);
+    } else {
+        CGFloat top = vc.view.safeAreaInsets.top;
+        button.frame = CGRectMake(vc.view.bounds.size.width / 2.0 + 24, top + 10, 20, 20);
+    }
+    [host bringSubviewToFront:button];
+}
+
+static void DYYYHandleMarkAllReadTap(UIViewController *vc) {
+    // 开只本地清窗口：清红点但不上报，对方看不到已读（防已读不受影响）。
+    // 原生 markAll* 是异步分批加载会话再逐个标已读，窗口给足 20 秒
+    // 兜住它异步触发的 TIMX 上报（sendToServer 强制 NO + 上报队列闸门）。
+    dyyyLocalOnlyMarkReadUntil = [NSDate timeIntervalSinceReferenceDate] + 20;
+    // 先记录基线（可见 cell 标题 + 底栏 badge），再清
+    DYYYRecordTabBadgeBaseline(vc);
+    NSInteger visibleCleared = DYYYRecordVisibleClearedCells(vc);
+    // 1.23：优先走抖音原生一键已读入口（41.6.0 AwemeCore 实锤存在
+    // +[IESIMConversationUtility markAllFriendsMsgAsRead] /
+    // markAllStrangerMsgAsRead）。它按原生路径推进本地 readIndex 并
+    // 落库，重启不回来；上报被上面的窗口压住，对方看不到已读。
+    // 这是长按「消息」清除类插件的同款思路，但代码为自写调用。
+    // 注：用户提供的「抖音+」1.2.0 deb 静态分析未发现此功能（无未读/
+    // 长按相关类与 selector，实为登录修复+关注+备份等），故按原生
+    // 入口自研，不依赖该包。
+    BOOL nativeCalled = NO;
+    Class util = objc_getClass("IESIMConversationUtility");
+    for (NSString *selName in @[@"markAllFriendsMsgAsRead", @"markAllStrangerMsgAsRead"]) {
+        SEL sel = NSSelectorFromString(selName);
+        if (util && [util respondsToSelector:sel]) {
+            @try {
+                ((void (*)(id, SEL))objc_msgSend)(util, sel);
+                nativeCalled = YES;
+            } @catch (NSException *e) {}
+        }
+    }
+    NSInteger marked = DYYYMarkAllConversationsRead(vc);
+    if (nativeCalled && marked == 0) marked = visibleCleared;
+    // 不装任何压制层（1.22 简化）；清完靠下方 reload + UI 擦除收尾
+    NSInteger total = MAX(marked, visibleCleared);
+    if (total > 0) {
+        [DYYYUtils showToast:[NSString stringWithFormat:@"已清除 %ld 个会话未读", (long)total]];
+    } else {
+        [DYYYUtils showToast:@"没找到未读会话"];
+    }
+    for (NSNumber *delay in @[@0.3, @0.8, @1.6, @3.0, @5.0]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([delay doubleValue] * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            NSMutableArray *queue = [NSMutableArray arrayWithObject:vc.view];
+            while (queue.count) {
+                UIView *v = queue.firstObject;
+                [queue removeObjectAtIndex:0];
+                if ([v isKindOfClass:[UITableView class]] || [v isKindOfClass:[UICollectionView class]]) {
+                    [(id)v reloadData];
+                }
+                [queue addObjectsFromArray:v.subviews];
+            }
+            dyyyLastScrub = 0;
+            DYYYScrubClearedBadges(vc);
+        });
+    }
+}
+
+%group DYYYMarkAllReadGroup
+
+%hook AWEIMMessageTabViewController
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ dyyyLastScrub = 0; DYYYScrubClearedBadges(self); });
+}
+- (void)viewDidLayoutSubviews {
+    %orig;
+    DYYYInstallMarkAllReadButton(self);
+    DYYYScrubClearedBadgesAsync(self);
+}
+%new
+- (void)dyyy_markAllReadTapped { DYYYHandleMarkAllReadTap(self); }
+%end
+
+%hook AWEIMMessageTabRootViewController
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ dyyyLastScrub = 0; DYYYScrubClearedBadges(self); });
+}
+- (void)viewDidLayoutSubviews {
+    %orig;
+    DYYYInstallMarkAllReadButton(self);
+    DYYYScrubClearedBadgesAsync(self);
+}
+%new
+- (void)dyyy_markAllReadTapped { DYYYHandleMarkAllReadTap(self); }
+%end
+
+%end
+
+#pragma mark - 私信防已读（不向服务端上报已读）
+// 41.6.0 实锤：已读回执是客户端主动上报，不是服务端自动标记。
+// TIMX SDK 的 TIMXMessageMarkAsReadOperator 负责把 readIndex 同步到
+// 服务端，方法自带 sendToServer 开关；强制改 NO 后本地未读照常清、
+// 本地 readIndex 照常推进，但服务端不知道，对方看到的还是未读。
+// TIMXMarkReadSendToServerManager 是最终上报队列，作为兜底闸门。
+// 开关默认关；关时全部 %orig 原样放行。
+%group DYYYHideReadReceiptGroup
+
+%hook TIMXMessageMarkAsReadOperator
+- (void)markConversationAsRead:(id)conv tillPullIndex:(id)pullIndex tillBadgeCount:(id)badgeCount tillThreadbadgeCountInfo:(id)threadInfo tillMuteReadBadgeCountInfos:(id)muteInfos sendToServer:(BOOL)send context:(id)context completion:(id)completion {
+    if (DYYYShouldSuppressReadReceipt()) send = NO;
+    %orig(conv, pullIndex, badgeCount, threadInfo, muteInfos, send, context, completion);
+}
+- (void)ecom_markConversationAsRead:(id)conv tillPullIndex:(id)pullIndex tillBadgeCount:(id)badgeCount convUnreadUnion:(id)unreadUnion sendToServer:(BOOL)send {
+    if (DYYYShouldSuppressReadReceipt()) send = NO;
+    %orig(conv, pullIndex, badgeCount, unreadUnion, send);
+}
+- (void)p_markConversationsAsReadWithReadIndexChangedConversations:(id)convs readIndexChangedConversationModels:(id)models sendToServerFlag:(BOOL)flag {
+    if (DYYYShouldSuppressReadReceipt()) flag = NO;
+    %orig(convs, models, flag);
+}
+%end
+
+%hook TIMXMarkReadSendToServerManager
+- (void)addTask:(id)task withId:(id)taskId {
+    if (DYYYShouldSuppressReadReceipt()) return;
+    %orig;
+}
+%end
+
+%end
+
 %ctor {
+    if (objc_getClass("TIMXMessageMarkAsReadOperator") || objc_getClass("TIMXMarkReadSendToServerManager")) {
+        %init(DYYYHideReadReceiptGroup);
+    }
+    if (objc_getClass("AWEIMMessageTabViewController") || objc_getClass("AWEIMMessageTabRootViewController")) {
+        %init(DYYYMarkAllReadGroup);
+    }
+    // 启动期不装任何未读压制（1.22 简化，见清未读一节注释）
     if (objc_getClass("AWEFeedBackgroundPlayManager") || objc_getClass("AWEAwemeBackgroundPlayModule")) {
         %init(DYYYFeedNowPlayingGroup);
     }
